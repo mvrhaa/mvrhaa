@@ -7,6 +7,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -23,7 +24,7 @@ LINKS = (
     ("linkedin", "https://www.linkedin.com/in/ruslan-murha-08309638a"),
     ("telegram @mvrhaa", "https://t.me/mvrhaa"),
 )
-NOTE = "Click a branch to see its repositories."
+NOTE = "Click a project to open its repository."
 SKIP = {HANDLE.lower()}
 DESCRIPTIONS = {
     "lod-qa/lodqa": "Team of 5, 1st place in the Quantum Optimization track at IBM Qiskit Fall Fest 2026. "
@@ -31,7 +32,8 @@ DESCRIPTIONS = {
 }
 ROWS = 10
 SITE = f"https://{HANDLE}.github.io/"
-HIDE = {"d": "(max-width: 700px)", "m": "(min-width: 701px)"}
+HIDE = {"d": "(max-width: 1011px)", "m": "(min-width: 1012px)"}
+PHONE_WIDTH = 440
 
 ROOT = pathlib.Path(__file__).resolve().parent
 OUT_DIR = ROOT / "assets"
@@ -40,7 +42,23 @@ README = ROOT / "README.md"
 BIO = ROOT / "bio.md"
 FONTS = ROOT / "fonts"
 
-BG, EDGE, INK, BODY, DIM, TRUNK = "#0d1117", "#30363d", "#e6edf3", "#9198a1", "#6e7681", "#3d444d"
+BG, PANEL, EDGE, INK, BODY, DIM = "#131211", "#1c1a18", "#2b2926", "#e8e2d6", "#a8a195", "#8f887c"
+LINE, RING, SEAL = "#3d3a35", "#2b2926", "#e5533d"
+AREAS = (("security", "#7c9fe6"), ("apps", "#e2ad45"), ("research", "#5cc6a0"))
+AREA_OF = {
+    "log-watcher": "security", "web-crawler": "security",
+    "lod-qa/lodqa": "research", "curvelq": "research", "phantasm": "research",
+    "minibank": "apps", "brokenlinkchecker": "apps", "lainai": "apps",
+}
+DEFAULT_AREA = "apps"
+AWARDS = {"lod-qa/lodqa"}
+KANJI = (
+    ("守", "Defend", "web security, networks"),
+    ("築", "Build", "Docker, GitHub Actions"),
+    ("雲", "Cloud", "AWS IAM, VPC"),
+)
+JP_STACK = ("'Noto Serif JP','Hiragino Mincho ProN','Yu Mincho','YuMincho','Noto Serif CJK JP',"
+            "'Source Han Serif JP',serif")
 LANG_COLORS = {
     "Python": "#6cb6ff", "Java": "#f0883e", "TypeScript": "#b083f0", "JavaScript": "#e3b341",
     "Swift": "#f47067", "Go": "#39c5cf", "Rust": "#dea584", "C++": "#f778ba", "C": "#8ddb8c",
@@ -204,12 +222,18 @@ class Canvas:
         self.parts.append(part)
 
     def text(self, x: float, y: float, s: str, size: float, fill: str, face: str = "regular",
-             anchor: str = "start", tnum: bool = False) -> None:
+             anchor: str = "start", tnum: bool = False, halo: bool = False) -> None:
         self.used[face].update(s)
         style = ' style="font-feature-settings:\'tnum\'"' if tnum else ""
+        if halo:
+            style += f' stroke="{BG}" stroke-width="5" stroke-linejoin="round" paint-order="stroke"'
         self.parts.append(
             f'<text x="{num(x)}" y="{num(y)}" font-size="{num(size)}" font-weight="{FACES[face][1]}" '
             f'fill="{fill}" text-anchor="{anchor}"{style}>{html.escape(s, quote=False)}</text>')
+
+    def glyph(self, x: float, y: float, s: str, size: float, fill: str) -> None:
+        self.parts.append(f'<text x="{num(x)}" y="{num(y)}" font-size="{num(size)}" fill="{fill}" '
+                          f'font-family="{JP_STACK}">{html.escape(s, quote=False)}</text>')
 
     def render(self, w: float, h: float, x0: float = 0.0, x1: float | None = None) -> str:
         if self.css is None:
@@ -236,154 +260,214 @@ def counts(repos: list[dict]) -> list[tuple[str, int]]:
     return sorted(collections.Counter(r["lang"] for r in repos).items(), key=lambda kv: (-kv[1], kv[0]))
 
 
-def legend(repos: list[dict], rows: list[dict]) -> list[tuple[str, int]]:
-    shown = {r["lang"] for r in rows if r["lang"]}
-    return [(lang, n) for lang, n in counts(repos) if lang in shown]
+def area_of(r: dict) -> str:
+    return AREA_OF.get(r["name"], DEFAULT_AREA)
 
 
-def lanes(rows: list[dict]) -> list[str]:
-    order: list[str] = []
-    for r in reversed(rows):
-        if r["lang"] and r["lang"] not in order:
-            order.append(r["lang"])
-    return order
+def short(name: str, limit: int = 18) -> str:
+    name = name.split("/")[-1]
+    return name if len(name) <= limit else name[:limit - 1] + "…"
 
 
-def earlier(rest: list[dict]) -> dict:
-    return dict(name=f"{len(rest)} earlier", date="", lang=None, about="")
+def groups(repos: list[dict]) -> list[tuple[str, str, list[dict]]]:
+    rows = repos[:ROWS]
+    out = []
+    for area, color in AREAS:
+        members = [r for r in rows if area_of(r) == area]
+        if members:
+            out.append((area, color, members))
+    return out
 
 
-def capped(repos: list[dict]) -> list[dict]:
-    return repos[:ROWS] + ([earlier(repos[ROWS:])] if len(repos) > ROWS else [])
+def kanji_row(c: Canvas, left: float, right: float, top: float, size: float, room: float) -> float:
+    c.add(f'<path d="M{num(left)} {num(top)}H{num(right)}" stroke="{EDGE}"/>')
+    col = (right - left) / len(KANJI)
+    bottom = top
+    for i, (mark, title, desc) in enumerate(KANJI):
+        x = left + col * i
+        base = top + 16 + size
+        c.glyph(x, base, mark, size, SEAL)
+        tx = x + size + 12
+        c.text(tx, base - 3, title, 13, INK, "semibold")
+        y = base + 15
+        for line in wrap(desc, "regular", 12, min(room, col - size - 16), 2):
+            c.text(tx, y, line, 12, DIM)
+            y += 16
+        bottom = max(bottom, y - 16)
+    return bottom
 
 
-def row_height(lines: list[str]) -> float:
-    return 24 + 18 * (len(lines) - 1) if lines else 8
+def node(c: Canvas, x: float, y: float, color: str, award: bool) -> None:
+    if award:
+        c.add(f'<circle cx="{num(x)}" cy="{num(y)}" r="11.5" fill="none" stroke="{SEAL}" stroke-width="2"/>')
+    c.add(f'<circle cx="{num(x)}" cy="{num(y)}" r="6.5" fill="{color}" stroke="{BG}" stroke-width="3"/>')
 
 
-def place(blocks: list[list[str]], start: float, fill_to: float) -> tuple[list[float], float]:
-    ys, y = [], start
-    for lines in blocks:
-        ys.append(y)
-        y += row_height(lines) + 24
-    bottom = ys[-1] + row_height(blocks[-1]) if ys else start
-    if len(ys) > 1 and bottom < fill_to:
-        gap = min(16.0, (fill_to - bottom) / (len(ys) - 1))
-        ys = [y + gap * i for i, y in enumerate(ys)]
-        bottom += gap * (len(ys) - 1)
-    return ys, bottom
+def square(c: Canvas, x: float, y: float, side: float = 13) -> None:
+    c.add(f'<rect x="{num(x - side / 2)}" y="{num(y - side / 2)}" width="{num(side)}" height="{num(side)}" '
+          f'fill="{PANEL}" stroke="{DIM}" stroke-width="2"/>')
 
 
-def branches(c: Canvas, rows: list[dict], ys: list[float], colors: dict[str, str], order: list[str],
-             trunk_x: float, step: float, top: float, bottom: float) -> dict[str, float]:
-    xs = {lang: trunk_x + step * (i + 1) for i, lang in enumerate(order)}
-    if ys:
-        bottom = max(bottom, ys[-1] + 40)
-    c.add(f'<defs><linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="0" y1="{num(top)}" '
-          f'x2="0" y2="{num(bottom)}"><stop offset=".7" stop-color="{TRUNK}"/>'
-          f'<stop offset="1" stop-color="{TRUNK}" stop-opacity="0"/></linearGradient></defs>')
-    c.add(f'<path d="M{num(trunk_x)} {num(top)}V{num(bottom)}" stroke="url(#fade)" stroke-width="2.5" '
-          f'fill="none"/>')
-    oldest = {}
-    for r, y in zip(rows, ys):
-        if r["lang"]:
-            oldest[r["lang"]] = y
-    for lang, y in oldest.items():
-        x = xs[lang]
-        c.add(f'<path d="M{num(trunk_x)} {num(y + 30)}C{num(trunk_x)} {num(y + 14)} {num(x)} {num(y + 18)} '
-              f'{num(x)} {num(y)}V{num(top)}" stroke="{colors[lang]}" stroke-width="2.5" fill="none" '
-              f'stroke-linecap="round"/>')
-    for r, y in zip(rows, ys):
-        x, fill = (xs[r["lang"]], colors[r["lang"]]) if r["lang"] else (trunk_x, TRUNK)
-        c.add(f'<circle cx="{num(x)}" cy="{num(y)}" r="5.5" fill="{fill}" stroke="{BG}" stroke-width="3"/>')
-    return xs
+def labels_clash(box, boxes) -> bool:
+    return any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3] for o in boxes)
 
 
-def wide(repos: list[dict]):
+def radial(repos: list[dict]):
     W, P = 880, 32
+    cx, cy, r1, r2 = 575.0, 210.0, 78.0, 160.0
     c = Canvas()
-    colors = colors_for(repos)
-    rows = capped(repos)
-    order = lanes(rows)
-    step = min(24.0, 168 / max(len(order), 1))
-    room = W - P - (292 + step * len(order) + 40 + width("0000-00-00", "regular", 12) + 28)
-    blocks = [wrap(r["about"], "regular", 13, room, 2) for r in rows]
-    trunk_x = round(W / 2 - step * len(order) / 2, 1)
+    gs = groups(repos)
+    n = sum(len(members) for _, _, members in gs)
 
     c.text(P, P + 26, NAME, 28, INK, "semibold")
     for i, line in enumerate(ABOUT):
         c.text(P, P + 56 + 21 * i, line, 15, BODY)
-    ly = P + 128
-    for lang, n in legend(repos, rows):
-        c.add(f'<circle cx="{P + 6}" cy="{ly - 5}" r="5" fill="{colors[lang]}"/>')
-        c.text(P + 22, ly, lang, 14, INK)
-        c.text(P + 228, ly, str(n), 13, DIM, anchor="end", tnum=True)
+    per_area = collections.Counter(area_of(r) for r in repos)
+    ly = P + 122
+    for area, color, _ in gs:
+        c.add(f'<circle cx="{P + 6}" cy="{ly - 5}" r="5.5" fill="{color}"/>')
+        c.text(P + 22, ly, area, 14, INK)
+        c.text(P + 228, ly, str(per_area[area]), 13, DIM, anchor="end", tnum=True)
         ly += 28
-    left_bottom = ly + 22
+    ly += 10
+    square(c, P + 6, ly - 4.5, 10)
+    c.text(P + 18, ly, "area", 12, DIM)
+    kx = P + 18 + width("area", "regular", 12) + 20
+    c.add(f'<circle cx="{num(kx + 5)}" cy="{ly - 4.5}" r="5" fill="{DIM}"/>')
+    c.text(kx + 16, ly, "project", 12, DIM)
+    kx += 16 + width("project", "regular", 12) + 20
+    c.add(f'<circle cx="{num(kx + 7)}" cy="{ly - 4.5}" r="7" fill="none" stroke="{SEAL}" stroke-width="2"/>')
+    c.text(kx + 20, ly, "award", 12, DIM)
 
-    ys, bottom = place(blocks, P + 12, left_bottom - 14)
-    H = max(left_bottom, bottom) + P
-    c.text(P, H - P, NOTE, 12, DIM)
-    xs = branches(c, rows, ys, colors, order, trunk_x, step, P - 14, H - 14)
-    return c, W, H, [xs[lang] for lang in order], step, order
+    c.add(f'<circle cx="{num(cx)}" cy="{num(cy)}" r="{num(r1)}" fill="none" stroke="{RING}" stroke-dasharray="3 6"/>')
+    c.add(f'<circle cx="{num(cx)}" cy="{num(cy)}" r="{num(r2)}" fill="none" stroke="{RING}" stroke-dasharray="3 6"/>')
+
+    # Projects sit evenly around the outer ring, clockwise from the left, a quarter step off the axes
+    # so that no two of them share an x position and each can own a clickable strip.
+    spread = 360 / max(n, 1)
+    placed, k = [], 0
+    for area, color, members in gs:
+        pts = []
+        for r in members:
+            a = math.radians(180 + spread / 4 + spread * k)
+            k += 1
+            pts.append((r, cx + r2 * math.cos(a), cy + r2 * math.sin(a), math.cos(a), math.sin(a)))
+        ux, uy = sum(p[3] for p in pts), sum(p[4] for p in pts)
+        norm = math.hypot(ux, uy) or 1.0
+        placed.append((area, color, cx + r1 * ux / norm, cy + r1 * uy / norm, pts))
+
+    lines = [f'M{num(cx)} {num(cy)}L{num(ax)} {num(ay)}' for _, _, ax, ay, _ in placed]
+    lines += [f'M{num(ax)} {num(ay)}L{num(x)} {num(y)}' for _, _, ax, ay, pts in placed for _, x, y, _, _ in pts]
+    c.add(f'<path d="{"".join(lines)}" stroke="{LINE}" stroke-width="1.5" fill="none"/>')
+    c.add(f'<circle cx="{num(cx)}" cy="{num(cy)}" r="18" fill="{INK}" fill-opacity=".08"/>')
+    c.add(f'<circle cx="{num(cx)}" cy="{num(cy)}" r="11" fill="{INK}"/>')
+
+    nodes, boxes = [], []
+    for area, color, ax, ay, pts in placed:
+        square(c, ax, ay)
+        c.text(ax, ay + 24, area, 12, DIM, anchor="middle", halo=True)
+        for r, x, y, ux, uy in pts:
+            node(c, x, y, color, r["name"] in AWARDS)
+            label = short(r["name"])
+            w = width(label, "semibold", 12.5)
+            gap = 19 if r["name"] in AWARDS else 14
+            if ux > 0.4:
+                anchor, tx, ty, left = "start", x + gap, y + 4.5, x + gap
+            elif ux < -0.4:
+                anchor, tx, ty, left = "end", x - gap, y + 4.5, x - gap - w
+            else:
+                anchor, tx, left = "middle", x, x - w / 2
+                ty = y - gap - 1 if uy < 0 else y + gap + 10
+            nudge = -14 if uy < 0 else 14
+            for _ in range(3):
+                if not labels_clash((left, ty - 11, left + w, ty + 3), boxes):
+                    break
+                ty += nudge
+            boxes.append((left, ty - 11, left + w, ty + 3))
+            c.text(tx, ty, label, 12.5, INK, "semibold", anchor=anchor, halo=True)
+            nodes.append((r, x))
+
+    top = 420
+    c.text(P, top - 20, NOTE, 12, DIM)
+    H = kanji_row(c, P, W - P, top, 26, 220) + 26
+    nodes.sort(key=lambda item: item[1])
+    return c, W, H, nodes
 
 
-def narrow(repos: list[dict]):
-    W, P = 440, 22
+def tree(repos: list[dict]):
+    W, P = PHONE_WIDTH, 22
     c = Canvas()
-    colors = colors_for(repos)
-    rows = capped(repos)
-    order = lanes(rows)
-    step = min(28.0, 140 / max(len(order), 1))
-    room = W - P - (P + 6 + step * len(order) + 22)
-    blocks = [wrap(r["about"], "regular", 13, room, 3) for r in rows]
-    trunk_x = round(W / 2 - step * len(order) / 2, 1)
-
     c.text(P, P + 22, NAME, 24, INK, "semibold")
     y = P + 50
     for about in ABOUT:
         for line in wrap(about, "regular", 15, W - 2 * P, 2):
             c.text(P, y, line, 15, BODY)
             y += 20
-    x, y = P, y + 16
-    for lang, n in legend(repos, rows):
-        item = 14 + width(lang, "regular", 13) + 6 + width(str(n), "regular", 13)
-        if x > P and x + item > W - P:
-            x, y = P, y + 22
-        c.add(f'<circle cx="{num(x + 4.5)}" cy="{num(y - 4.5)}" r="4.5" fill="{colors[lang]}"/>')
-        c.text(x + 14, y, lang, 13, INK)
-        c.text(x + 14 + width(lang, "regular", 13) + 6, y, str(n), 13, DIM, tnum=True)
-        x += item + 18
+    y += 22
+    rx, root = P + 7, y - 5
+    c.add(f'<circle cx="{rx}" cy="{num(root)}" r="12" fill="{INK}" fill-opacity=".08"/>')
+    c.add(f'<circle cx="{rx}" cy="{num(root)}" r="7" fill="{INK}"/>')
+    c.text(rx + 20, y, HANDLE, 13, DIM)
+    paths, last_area = [], root
+    ax = rx + 26
+    for area, color, members in groups(repos):
+        y += 34
+        ay = y - 5
+        paths.append(f'M{rx} {num(last_area)}V{num(ay)}H{num(ax - 9)}')
+        last_area = ay
+        square(c, ax, ay)
+        c.text(ax + 16, y, area, 13, DIM)
+        px, last = ax + 30, ay
+        for r in members:
+            y += 26
+            py = y - 5
+            paths.append(f'M{num(ax)} {num(last + 7)}V{num(py)}H{num(px - 8)}')
+            last = py - 7
+            node(c, px, py, color, r["name"] in AWARDS)
+            c.text(px + 16, y, short(r["name"], 32), 13, INK, "semibold")
+    c.parts.insert(0, f'<path d="{"".join(paths)}" stroke="{LINE}" stroke-width="1.5" fill="none"/>')
+    y += 34
+    bottom = kanji_row(c, P, W - P, y, 22, 100)
+    c.text(P, bottom + 30, "Tap to open the list of projects.", 12, DIM)
+    H = bottom + 30 + P
+    return c, W, H
 
-    top = y + 22
-    ys, bottom = place(blocks, top + 18, 0)
-    H = bottom + 40 + P
-    c.text(P, H - P, NOTE, 12, DIM)
-    xs = branches(c, rows, ys, colors, order, trunk_x, step, top, H - 46)
-    return c, W, H, [xs[lang] for lang in order], step, order
 
-
-def strips(c: Canvas, W: float, H: float, xs: list[float], step: float) -> list[tuple[str, float]]:
-    cuts = [round(x - step / 2, 1) for x in xs] + ([round(xs[-1] + step / 2, 1)] if xs else [])
+def strips(c: Canvas, W: float, H: float, xs: list[float]) -> list[tuple[str, float]]:
+    mids = [round((a + b) / 2, 1) for a, b in zip(xs, xs[1:])]
+    cuts = ([round(xs[0] - 16, 1)] + mids + [round(xs[-1] + 16, 1)]) if xs else []
     bounds = [0.0] + cuts + [float(W)]
     return [(c.render(W, H, x0, x1), (x1 - x0) / W * 99.8) for x0, x1 in zip(bounds, bounds[1:])]
 
 
-def slug(lang: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", lang.lower().replace("+", "p").replace("#", "sharp")).strip("-")
+def alt_text(repos: list[dict]) -> str:
+    areas = "; ".join(f"{area}: {', '.join(short(r['name']) for r in members)}"
+                      for area, _, members in groups(repos))
+    pillars = ". ".join(f"{title}: {desc}" for _, title, desc in KANJI)
+    return (f"{NAME} ({HANDLE}), {', '.join(ABOUT)}. Map of public repositories by area, {areas}. "
+            f"{pillars}.")
 
 
 def build(repos: list[dict]):
     files = {"blank.svg": BLANK}
-    cuts: dict[str, list[tuple[str, float]]] = {}
-    order: list[str] = []
-    for kind, draw in (("d", wide), ("m", narrow)):
-        c, W, H, xs, step, order = draw(repos)
-        cuts[kind] = []
-        for i, (svg, pct) in enumerate(strips(c, W, H, xs, step)):
-            files[f"{kind}-{i}.svg"] = svg
-            cuts[kind].append((f"{kind}-{i}.svg", pct))
-    return order, files, cuts
+    cuts: dict[str, list[tuple[str, float]]] = {"d": [], "m": []}
+    alt = alt_text(repos)
+    c, W, H, nodes = radial(repos)
+    xs = [x for _, x in nodes]
+    if any(b - a < 18 for a, b in zip(xs, xs[1:])):
+        nodes, xs = [], []
+    for i, (svg, pct) in enumerate(strips(c, W, H, xs)):
+        files[f"d-{i}.svg"] = svg
+        cuts["d"].append((f"d-{i}.svg", pct))
+    c, W, H = tree(repos)
+    files["m-0.svg"] = c.render(W, H)
+    cuts["m"].append(("m-0.svg", 99.8))
+    links = {
+        "d": [(SITE, alt)] + [(r["url"], f"{short(r['name'], 64)}: open the repository") for r, _ in nodes]
+             + ([(SITE, "")] if nodes else []),
+        "m": [(SITE, alt)],
+    }
+    return links, files, cuts
 
 
 def image_url(file: str, svg: str) -> str:
@@ -391,32 +475,21 @@ def image_url(file: str, svg: str) -> str:
     return f"https://raw.githubusercontent.com/{HANDLE}/{HANDLE}/main/assets/{file}?v={version}"
 
 
-def alt_text(repos: list[dict]) -> str:
-    stack = ", ".join(f"{lang} {n}" for lang, n in counts(repos))
-    return (f"{NAME} ({HANDLE}), {', '.join(ABOUT)}. Branch graph of public repositories, "
-            f"one branch per language: {stack}. Each branch opens its repositories.")
-
-
-def targets(repos: list[dict], order: list[str]) -> list[tuple[str, str]]:
-    lanes_ = [(f"{SITE}#{slug(lang)}", f"{lang} branch: open its repositories") for lang in order]
-    return [(SITE, alt_text(repos))] + lanes_ + ([(SITE, "")] if order else [])
-
-
 def strip_row(kind: str, cuts, urls: dict[str, str], links: list[tuple[str, str]]) -> str:
     parts = []
     for (name, pct), (link, alt) in zip(cuts[kind], links):
+        size = f"{pct:.3f}%" if kind == "d" else str(PHONE_WIDTH)
         parts.append(f'<a href="{link}"><picture><source media="{HIDE[kind]}" srcset="{urls["blank.svg"]}">'
-                     f'<img src="{urls[name]}" width="{pct:.3f}%" alt="{html.escape(alt)}"></picture></a>')
+                     f'<img src="{urls[name]}" width="{size}" alt="{html.escape(alt)}"></picture></a>')
     return "<p>" + "".join(parts) + "</p>"
 
 
-def readme(repos: list[dict], order, cuts, urls: dict[str, str]) -> str:
-    links = targets(repos, order)
+def readme(repos: list[dict], links, cuts, urls: dict[str, str]) -> str:
     contacts = "&nbsp;&nbsp;\n  ".join(f'<a href="{url}"><code>{html.escape(label)}</code></a>'
                                        for label, url in LINKS)
     bio = BIO.read_text(encoding="utf-8").strip() + "\n\n" if BIO.exists() else ""
-    return f"""{strip_row("d", cuts, urls, links)}
-{strip_row("m", cuts, urls, links)}
+    return f"""{strip_row("d", cuts, urls, links["d"])}
+{strip_row("m", cuts, urls, links["m"])}
 
 {bio}<p>
   <code>~/links</code>&nbsp;&nbsp;
@@ -436,7 +509,7 @@ def site_data(repos: list[dict]) -> str:
 
 if __name__ == "__main__":
     repos = fetch_repos()
-    order, files, cuts = build(repos)
+    links, files, cuts = build(repos)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for old in OUT_DIR.glob("*.svg"):
         if old.name not in files:
@@ -447,6 +520,6 @@ if __name__ == "__main__":
         urls[name] = image_url(name, svg)
     DATA.parent.mkdir(parents=True, exist_ok=True)
     DATA.write_text(site_data(repos), encoding="utf-8")
-    README.write_text(readme(repos, order, cuts, urls), encoding="utf-8")
+    README.write_text(readme(repos, links, cuts, urls), encoding="utf-8")
     size = sum(len(s.encode()) for s in files.values()) / 1024
     print(f"assets: {len(files)} files, {size:.0f} KB; data: {len(repos)} repositories")
